@@ -12,6 +12,8 @@ import io.github.geoverselabs.mybatis.geometry.handler.PolygonTypeHandler;
 import io.github.geoverselabs.mybatis.geometry.interceptor.GeometryFieldInterceptor;
 import io.github.geoverselabs.mybatis.geometry.jackson.GeoJsonOptions;
 import io.github.geoverselabs.mybatis.geometry.jackson.GeometryJacksonModule;
+import io.github.geoverselabs.mybatis.geometry.spatial.Spatial;
+import io.github.geoverselabs.mybatis.geometry.spatial.SpatialDialect;
 import io.github.geoverselabs.mybatis.geometry.strategy.DatabaseType;
 import io.github.geoverselabs.mybatis.geometry.strategy.GeometryHandlerStrategy;
 import io.github.geoverselabs.mybatis.geometry.strategy.GeometryStrategyFactory;
@@ -35,6 +37,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
 
 /**
  * Spring Boot auto-configuration for MyBatis Plus Geometry Extension.
@@ -50,6 +54,8 @@ import javax.sql.DataSource;
  *   <li><strong>GeometryHandlerStrategy</strong> - Database-specific strategy (configured or auto-detected)</li>
  *   <li><strong>TypeHandlers</strong> - One per geometry type (Point, LineString, Polygon, MultiPoint,
  *       MultiLineString, MultiPolygon, GeometryCollection, Geometry), registered with MyBatis by Java type</li>
+ *   <li><strong>SpatialDialect</strong> and <strong>Spatial</strong> - Spatial SQL functions for the database
+ *       (configured with {@code mybatis.geometry.spatial-dialect} or detected)</li>
  *   <li><strong>GeometryJacksonModule</strong> - GeoJSON serialization, only when Jackson is on the classpath</li>
  *   <li><strong>GeometryFieldInterceptor</strong> - Legacy SELECT rewriting, only when
  *       {@code mybatis.geometry.interceptor-enabled=true}</li>
@@ -58,7 +64,8 @@ import javax.sql.DataSource;
  * <p>TypeHandlers that MyBatis-Plus instantiates reflectively (for example from
  * {@code @TableField(typeHandler = ...)}) cannot receive Spring beans, so this configuration also
  * publishes the settings to the library's process-wide defaults ({@link GeometryStrategyFactory},
- * {@link GeometryFactoryProvider}, {@link GeometryDefaults} and {@link GeoJsonOptions}). When several
+ * {@link GeometryFactoryProvider}, {@link GeometryDefaults}, {@link GeoJsonOptions} and
+ * {@link SpatialDialect#setDefault(SpatialDialect)}). When several
  * application contexts with different settings share a class loader, the last one started wins.</p>
  */
 @AutoConfiguration
@@ -69,6 +76,12 @@ public class GeometryAutoConfiguration {
     private static final Logger log = LoggerFactory.getLogger(GeometryAutoConfiguration.class);
 
     private final GeometryProperties properties;
+
+    /** Database metadata read once from the DataSource, shared by the strategy and the dialect. */
+    private volatile Detection detection;
+
+    private record Detection(DatabaseType databaseType, SpatialDialect spatialDialect) {
+    }
 
     /**
      * Create the auto-configuration and publish the configured defaults.
@@ -120,9 +133,10 @@ public class GeometryAutoConfiguration {
     }
 
     /**
-     * Make every {@link GeometryHandlerStrategy} bean the process-wide default as soon as it is
-     * initialized, including user-defined ones, so reflectively created TypeHandlers use it.
-     * {@link #geometryDefaultStrategyPublisher} settles the final choice once all singletons exist.
+     * Make every {@link GeometryHandlerStrategy} and {@link SpatialDialect} bean the process-wide
+     * default as soon as it is initialized, including user-defined ones, so reflectively created
+     * TypeHandlers and {@link Spatial#get()} use it. {@link #geometryDefaultStrategyPublisher} and
+     * {@link #spatialDialectDefaultPublisher} settle the final choice once all singletons exist.
      *
      * @return the post-processor
      */
@@ -135,6 +149,9 @@ public class GeometryAutoConfiguration {
                     GeometryStrategyFactory.setDefaultStrategy(strategy);
                     log.debug("Default geometry strategy set from bean '{}' ({})", beanName,
                         strategy.getSupportedDatabaseType());
+                } else if (bean instanceof SpatialDialect dialect) {
+                    SpatialDialect.setDefault(dialect);
+                    log.debug("Default spatial dialect set from bean '{}' ({})", beanName, dialect);
                 }
                 return bean;
             }
@@ -169,9 +186,102 @@ public class GeometryAutoConfiguration {
                 + "Set mybatis.geometry.database-type to choose explicitly.");
             return GeometryStrategyFactory.getStrategy(DatabaseType.MYSQL);
         }
-        GeometryHandlerStrategy strategy = GeometryStrategyFactory.detectStrategy(dataSource);
-        log.info("Detected geometry database type: {}", strategy.getSupportedDatabaseType());
-        return strategy;
+        DatabaseType type = detect(dataSource).databaseType();
+        log.info("Detected geometry database type: {}", type);
+        return GeometryStrategyFactory.getStrategy(type);
+    }
+
+    /**
+     * Read the database type and spatial dialect from one connection, once.
+     */
+    private Detection detect(DataSource dataSource) {
+        Detection d = detection;
+        if (d == null) {
+            try (Connection connection = dataSource.getConnection()) {
+                d = new Detection(GeometryStrategyFactory.detectDatabaseType(connection),
+                    SpatialDialect.detect(connection.getMetaData()));
+            } catch (SQLException | RuntimeException e) {
+                log.warn("Failed to detect the database from the DataSource, defaulting to MYSQL: {}", e.getMessage());
+                d = new Detection(DatabaseType.MYSQL, null);
+            }
+            detection = d;
+        }
+        return d;
+    }
+
+    /**
+     * Create the spatial SQL dialect. Uses {@code mybatis.geometry.spatial-dialect} when set; otherwise
+     * PostGIS for a PostgreSQL strategy, and for MySQL-compatible databases the dialect detected from
+     * the single DataSource bean, which tells MariaDB from MySQL (MySQL when there is none).
+     *
+     * @param strategies  the geometry strategy beans
+     * @param dataSources the application's DataSource beans
+     * @return the dialect
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public SpatialDialect spatialDialect(ObjectProvider<GeometryHandlerStrategy> strategies,
+                                         ObjectProvider<DataSource> dataSources) {
+        SpatialDialect dialect = createSpatialDialect(strategies, dataSources);
+        SpatialDialect.setDefault(dialect);
+        return dialect;
+    }
+
+    private SpatialDialect createSpatialDialect(ObjectProvider<GeometryHandlerStrategy> strategies,
+                                                ObjectProvider<DataSource> dataSources) {
+        if (properties.getSpatialDialect() != null) {
+            log.info("Using configured spatial dialect: {}", properties.getSpatialDialect());
+            return properties.getSpatialDialect().getDialect();
+        }
+        GeometryHandlerStrategy strategy = strategies.getIfUnique();
+        DatabaseType type = strategy != null ? strategy.getSupportedDatabaseType() : properties.getDatabaseType();
+        if (type == DatabaseType.POSTGRESQL) {
+            return SpatialDialect.POSTGIS;
+        }
+        DataSource dataSource = dataSources.getIfUnique();
+        if (dataSource != null) {
+            SpatialDialect detected = detect(dataSource).spatialDialect();
+            if (detected != null && (type == null || detected.getDatabaseType() == type)) {
+                log.info("Detected spatial dialect: {}", detected);
+                return detected;
+            }
+        }
+        SpatialDialect fallback = SpatialDialect.forDatabaseType(type != null ? type : DatabaseType.MYSQL);
+        log.info("Using spatial dialect {}; set mybatis.geometry.spatial-dialect to choose explicitly "
+            + "(MARIADB for MariaDB)", fallback);
+        return fallback;
+    }
+
+    /**
+     * Spatial SQL builder of the application's dialect.
+     *
+     * @param dialect the spatial dialect
+     * @return the builder
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public Spatial spatial(SpatialDialect dialect) {
+        return Spatial.of(dialect);
+    }
+
+    /**
+     * Once all singletons exist, make the unique (or {@code @Primary}) spatial dialect bean the
+     * process-wide default ({@link SpatialDialect#getDefault()}).
+     *
+     * @param dialects the dialect beans
+     * @return the callback
+     */
+    @Bean
+    static SmartInitializingSingleton spatialDialectDefaultPublisher(ObjectProvider<SpatialDialect> dialects) {
+        return () -> {
+            SpatialDialect dialect = dialects.getIfUnique();
+            if (dialect != null) {
+                SpatialDialect.setDefault(dialect);
+            } else if (dialects.stream().count() > 1) {
+                log.warn("Several SpatialDialect beans and none is @Primary; Spatial.get() uses {}. "
+                    + "Mark one dialect @Primary.", SpatialDialect.getDefault());
+            }
+        };
     }
 
     /**

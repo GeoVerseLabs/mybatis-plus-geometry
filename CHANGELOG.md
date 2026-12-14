@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Portable spatial functions (`io.github.geoverselabs.mybatis.geometry.spatial`): `Spatial` builds SQL for 51 functions (constructors, output, accessors, predicates, measurements, processing) with the same meaning on MySQL 8.0+, MariaDB 10.5+ and PostGIS 3.0+, based on measurements on MySQL 8.0, MariaDB 10.5/11.4 and PostGIS 3.0/3.4 ([docs](docs/SPATIAL_FUNCTIONS.md))
+  - x is the longitude everywhere (MySQL 8 reads SRID 4326 latitude first)
+  - `_SPHERE` functions use the same radius on every database; `_SPHEROID` functions compute on the WGS 84 ellipsoid (MySQL, PostGIS)
+  - predicates follow OGC/DE-9IM: MariaDB's incorrect `ST_Contains`, `ST_Within`, `ST_Crosses` and `ST_Overlaps` and MySQL's NULL results are rewritten, keeping the spatial index usable
+  - missing functions are emulated where an exact equivalent exists (`COVERS` on MariaDB, `CENTROID`/`ENVELOPE`/`SIMPLIFY` on MySQL geographic SRIDs, ...) and otherwise rejected with `UnsupportedSpatialFunctionException` when the SQL is built
+  - `nearby(...)`: distance in metres with an index-friendly bounding-box prefilter
+- `SpatialWrappers`: spatial conditions, ORDER BY and select-list expressions in MyBatis-Plus wrappers, with columns from `Entity::getField`
+- `SpatialDialect`: built-in `MYSQL`, `MARIADB`, `POSTGIS` dialects, detection from connection metadata (MariaDB included), and a builder for compatible databases
+- Spring Boot: `mybatis.geometry.spatial-dialect` property and auto-configured `SpatialDialect` and `Spatial` beans
+- Test suite: unit tests, and `./gradlew databaseTest` against real MySQL, MariaDB and PostGIS (run in CI)
+
 ## [1.1.0] - 2026-10-08
 
 ### Fixed

@@ -28,6 +28,7 @@
 |------|------|--------|------|
 | `default-srid` | `int` | `4326` | SRID 为 0 的几何所使用的 SRID。4326 = WGS84（GPS 坐标）。 |
 | `database-type` | `enum` | *（自动检测）* | `MYSQL`（含 MariaDB）或 `POSTGRESQL`。不设置时从 DataSource 检测。 |
+| `spatial-dialect` | `enum` | *（自动检测）* | [空间函数](SPATIAL_FUNCTIONS_zh.md)的 SQL 方言：`MYSQL`、`MARIADB` 或 `POSTGIS`。不设置时：PostgreSQL 用 `POSTGIS`，否则从 DataSource 检测（可区分 MariaDB 与 MySQL），都不满足时用 `MYSQL`。 |
 | `write-validation` | `enum` | `BASIC` | 写库前的校验：`FULL`（OGC `isValid()`）、`BASIC`（坐标为有限数值）、`NONE`。 |
 | `preserve-z` | `boolean` | `false` | 向 PostGIS 写入 Z 值。MySQL 与 MariaDB 始终按二维写入。 |
 | `coordinate-sequence` | `enum` | `ARRAY` | 库内创建几何时的坐标存储方式：`ARRAY` 或 `PACKED`。 |
@@ -44,6 +45,7 @@ mybatis:
   geometry:
     default-srid: 4326
     database-type: MYSQL
+    spatial-dialect: MYSQL
     write-validation: BASIC
     preserve-z: false
     coordinate-sequence: ARRAY
@@ -191,6 +193,8 @@ JTS 几何可以携带 Z（高程）坐标。设置 `preserve-z: true` 后，至
 |------|------|------|
 | `geometryHandlerStrategy` | `GeometryHandlerStrategy` | `@ConditionalOnMissingBean` |
 | `pointTypeHandler`、`lineStringTypeHandler`、`polygonTypeHandler`、`multiPointTypeHandler`、`multiLineStringTypeHandler`、`multiPolygonTypeHandler`、`geometryCollectionTypeHandler`、`geometryTypeHandler` | 每种几何类型一个 TypeHandler | `@ConditionalOnMissingBean`（按类型） |
+| `spatialDialect` | `SpatialDialect` | `@ConditionalOnMissingBean` |
+| `spatial` | `Spatial`（该方言的空间 SQL 构造器） | `@ConditionalOnMissingBean` |
 | `geometryJacksonModule` | `GeometryJacksonModule` | classpath 中有 Jackson，且不存在同名 Bean |
 | `geometryFieldInterceptor` | `GeometryFieldInterceptor` | `@ConditionalOnMissingBean` + `interceptor-enabled=true` |
 
@@ -206,6 +210,7 @@ MyBatis-Plus 通过反射实例化 `@TableField(typeHandler = …)` 引用的 Ty
 | `default-srid`、`coordinate-sequence` | `GeometryFactoryProvider` |
 | `write-validation`、`preserve-z` | `GeometryDefaults` |
 | `geojson.*` | `GeoJsonOptions.setGlobal` |
+| 空间方言（`SpatialDialect` Bean，包括自定义的；有多个时取 `@Primary` 的那个） | `SpatialDialect.setDefault`，`Spatial.get()` 使用 |
 
 这些值在任何单例 Bean 创建之前发布（懒加载模式下同样如此），你自己的 Bean 能读到配置值。不使用 Spring Boot 时，请自行调用这些 setter。若多个配置不同的应用上下文共享同一个类加载器，以最后启动的为准。
 
@@ -247,6 +252,8 @@ MyBatis-Plus 通过反射实例化 `@TableField(typeHandler = …)` 引用的 Ty
 1. 显式设置了 `mybatis.geometry.database-type` → 直接使用（不会打开连接）
 2. 否则，存在唯一 `DataSource` Bean 时 → 先看产品名，再看 JDBC URL 协议（见 [`database-type`](#database-type)）
 3. 存在多个或没有 DataSource，或检测失败 → `MYSQL`（记录警告日志）
+
+空间方言按同样的方式确定，并复用同一次连接：设置了 `spatial-dialect` 则直接使用；策略为 PostgreSQL 时用 `POSTGIS`；否则从唯一的 DataSource 检测（产品名或版本号含 "MariaDB" 时为 `MARIADB`，MySQL Connector/J 连接 MariaDB 时即是如此）；都不满足时用 `MYSQL`。
 
 ---
 

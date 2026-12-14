@@ -52,10 +52,35 @@ dependencies {
     testImplementation 'net.jqwik:jqwik:1.8.2'
     testImplementation 'com.baomidou:mybatis-plus-boot-starter:3.5.7'
     testImplementation 'com.fasterxml.jackson.core:jackson-databind:2.15.3'
+
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:1.10.1'
+
+    // JDBC drivers for the database tests (databaseTest task)
+    testRuntimeOnly 'com.mysql:mysql-connector-j:9.5.0'
+    testRuntimeOnly 'org.mariadb.jdbc:mariadb-java-client:3.5.11'
+    testRuntimeOnly 'org.postgresql:postgresql:42.7.15'
 }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'database'
+    }
+}
+
+// Runs the tests tagged "database" against real servers. Each database is tested when its JDBC URL
+// (including user and password) is set, and skipped otherwise:
+//   GEOMETRY_IT_MYSQL_URL    e.g. jdbc:mysql://localhost:3306/geo?user=root&password=root
+//   GEOMETRY_IT_MARIADB_URL  e.g. jdbc:mariadb://localhost:3307/geo?user=root&password=root
+//   GEOMETRY_IT_POSTGIS_URL  e.g. jdbc:postgresql://localhost:5432/geo?user=postgres&password=root
+tasks.register('databaseTest', Test) {
+    description = 'Runs the spatial function tests against MySQL, MariaDB and PostGIS.'
+    group = 'verification'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'database'
+    }
+    outputs.upToDateWhen { false }
 }
 
 javadoc {

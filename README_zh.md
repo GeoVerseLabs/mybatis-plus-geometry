@@ -16,6 +16,7 @@
 - 🔄 **GeoJSON 序列化** - 为 REST API 提供流式 Jackson 序列化器/反序列化器（RFC 7946）
 - ⚡ **原生列读取** - 直接读取几何列，无需改写 SQL；MySQL/MariaDB 以二进制 WKB 传输
 - 📦 **传输效率** - 可配置 GeoJSON 坐标精度、流式输出 FeatureCollection / GeoJSON 文本序列、可选紧凑坐标存储
+- 🧭 **跨库空间函数** - 一套 API 覆盖 51 个空间函数（谓词、距离、面积、几何处理），在 MySQL、MariaDB、PostGIS 上结果一致，可直接用于 MyBatis-Plus 条件构造器；详见[空间函数](docs/SPATIAL_FUNCTIONS_zh.md)
 - 🎯 **类型安全注解** - `@PointTableField`、`@LineStringTableField`、`@PolygonTableField`、`@MultiPointTableField`、`@MultiLineStringTableField`、`@MultiPolygonTableField`、`@GeometryCollectionTableField`、`@GeometryTableField`
 
 ## 系统要求
@@ -227,6 +228,9 @@ mybatis:
     # 支持的值：MYSQL、POSTGRESQL
     database-type: MYSQL
 
+    # 空间函数的 SQL 方言：MYSQL、MARIADB、POSTGIS（不指定则自动检测）
+    spatial-dialect: MYSQL
+
     # 写库前的校验级别：FULL（OGC isValid）、BASIC（仅校验坐标为有限数值）、NONE
     write-validation: BASIC
 
@@ -318,6 +322,36 @@ public void export(HttpServletResponse response) throws IOException {
 ```
 
 `GeoJsonStreams.writeFeatureSequence(...)` 输出 GeoJSON 文本序列（`application/geo+json-seq`，RFC 8142），客户端可以逐条解析。MySQL 需在游标查询上声明 `@Options(fetchSize = Integer.MIN_VALUE)` 才会流式返回；PostgreSQL 需在事务内设置正数 `fetchSize`。
+
+## 空间函数
+
+各数据库的空间 SQL 差异很大：MySQL 8 的 SRID 4326 纬度在前，MariaDB 只做平面计算，各库球面距离的半径不同，MariaDB 的 `ST_Contains` 对边界上的点返回真……`Spatial` 生成在各库上含义一致的 SQL，所有值都以参数绑定：
+
+```java
+import static io.github.geoverselabs.mybatis.geometry.spatial.SpatialWrappers.*;
+
+@Autowired Spatial sp;
+
+// 5 公里内的仓库，由近到远（走空间索引）
+List<Warehouse> near = warehouseMapper.selectList(Wrappers.<Warehouse>lambdaQuery()
+    .func(where(sp.nearby(column(Warehouse::getLocation), center, 5_000)))
+    .func(orderByAsc(sp.distanceSphere(column(Warehouse::getLocation), center))));
+
+// 包含某点的区域；查询计算列
+regionMapper.selectList(Wrappers.<Region>lambdaQuery().func(where(sp.contains(column(Region::getBoundary), point))));
+QueryWrapper<Warehouse> q = new QueryWrapper<>();
+q.select("id", SpatialWrappers.toSql(q, sp.distanceSphere("location", center).as("distance")));
+```
+
+| 类别 | 方法 |
+|---|---|
+| 构造 / 输出 | `geomFromText`、`geomFromWkb`、`geomFromGeoJson`、`makePoint`、`setSrid`、`transform`、`asText`、`asBinary`、`asGeoJson` |
+| 存取 | `srid`、`x`、`y`、`geometryType`、`isEmpty`、`isValid`、`dimension` |
+| 谓词 | `spatialEquals`、`disjoint`、`intersects`、`touches`、`crosses`、`within`、`contains`、`overlaps`、`covers`、`coveredBy`、`relate`、`mbrIntersects`、`mbrContains`、`mbrWithin`、`dWithin`、`dWithinSphere`、`dWithinSpheroid`、`nearby`、`nearbySpheroid` |
+| 度量 | `distance`、`distanceSphere`、`distanceSpheroid`、`area`、`areaSpheroid`、`length`、`lengthSpheroid` |
+| 处理 | `buffer`、`centroid`、`envelope`、`convexHull`、`pointOnSurface`、`simplify`、`makeValid`、`intersection`、`union`、`difference`、`symDifference` |
+
+数据库不支持的函数（如 MySQL 的 `covers`、MariaDB 的 `transform`）在构造 SQL 时抛出 `UnsupportedSpatialFunctionException`，异常消息中给出替代方案。各库差异的实测数据、每个库生成的 SQL，以及如何为兼容库定义方言，见[空间函数文档](docs/SPATIAL_FUNCTIONS_zh.md)。
 
 ## 数据库支持
 
@@ -434,6 +468,16 @@ TypeHandler 同样能解析旧版拦截器产生的值（`HEX(col)`、`encode(ST
 | `GeometryFactoryProvider` | 线程安全、按 SRID 缓存的 GeometryFactory 提供者 |
 | `GeometryDefaults` | 进程级的写库校验与 Z 值处理默认值 |
 
+### 空间函数
+
+| 类 | 说明 |
+|----|------|
+| `Spatial` | 按方言构造空间 SQL 表达式（`Spatial.get()`、`Spatial.of(dialect)` 或注入 Spring Bean） |
+| `SpatialExpression` | 不可变的 SQL 片段 + 绑定参数；可渲染为 MyBatis-Plus（`getSql`）、JDBC（`getJdbcSql`）或自定义占位符 |
+| `SpatialWrappers` | MyBatis-Plus 集成：`where`、`apply`、`orderByAsc/Desc`、`toSql`、`column(Entity::getField)` |
+| `SpatialDialect` | 单个数据库的 SQL 模板：`MYSQL`、`MARIADB`、`POSTGIS`，或通过 `builder` / `toBuilder` 自定义 |
+| `SpatialFunction` | 与数据库无关的空间函数及其语义 |
+
 ## 赞助支持
 
 如果这个项目对你有帮助，欢迎赞助支持持续开发！
@@ -489,6 +533,7 @@ init-git.bat
 
 - [快速开始指南](.github/QUICK_START_zh.md)
 - [配置参考](docs/CONFIGURATION_zh.md)
+- [空间函数：跨库差异与统一封装](docs/SPATIAL_FUNCTIONS_zh.md)
 - [Git 设置指南](docs/GIT_SETUP_zh.md)
 - [安全策略](SECURITY_zh.md)
 - [贡献指南](CONTRIBUTING_zh.md)
