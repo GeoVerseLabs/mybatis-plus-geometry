@@ -28,6 +28,7 @@ All properties are under the prefix `mybatis.geometry` in `application.yml` or `
 |----------|------|---------|-------------|
 | `default-srid` | `int` | `4326` | SRID applied to geometries whose SRID is 0. 4326 = WGS84 (GPS coordinates). |
 | `database-type` | `enum` | *(auto-detect)* | `MYSQL` (also MariaDB) or `POSTGRESQL`. If not set, detected from the DataSource. |
+| `spatial-dialect` | `enum` | *(auto-detect)* | SQL dialect of the [spatial functions](SPATIAL_FUNCTIONS.md): `MYSQL`, `MARIADB` or `POSTGIS`. If not set: `POSTGIS` for PostgreSQL, otherwise detected from the DataSource (MariaDB is told apart from MySQL), else `MYSQL`. |
 | `write-validation` | `enum` | `BASIC` | Validation before database writes: `FULL` (OGC `isValid()`), `BASIC` (finite coordinates), `NONE`. |
 | `preserve-z` | `boolean` | `false` | Write Z ordinates to PostGIS. MySQL and MariaDB are always written in 2D. |
 | `coordinate-sequence` | `enum` | `ARRAY` | Coordinate storage of geometries created by the library: `ARRAY` or `PACKED`. |
@@ -44,6 +45,7 @@ mybatis:
   geometry:
     default-srid: 4326
     database-type: MYSQL
+    spatial-dialect: MYSQL
     write-validation: BASIC
     preserve-z: false
     coordinate-sequence: ARRAY
@@ -191,6 +193,8 @@ When active, the following beans are registered (unless already defined by the u
 |------|------|-----------|
 | `geometryHandlerStrategy` | `GeometryHandlerStrategy` | `@ConditionalOnMissingBean` |
 | `pointTypeHandler`, `lineStringTypeHandler`, `polygonTypeHandler`, `multiPointTypeHandler`, `multiLineStringTypeHandler`, `multiPolygonTypeHandler`, `geometryCollectionTypeHandler`, `geometryTypeHandler` | one TypeHandler per geometry type | `@ConditionalOnMissingBean` (per type) |
+| `spatialDialect` | `SpatialDialect` | `@ConditionalOnMissingBean` |
+| `spatial` | `Spatial` (spatial SQL builder of that dialect) | `@ConditionalOnMissingBean` |
 | `geometryJacksonModule` | `GeometryJacksonModule` | Jackson on the classpath, no bean of that name |
 | `geometryFieldInterceptor` | `GeometryFieldInterceptor` | `@ConditionalOnMissingBean` + `interceptor-enabled=true` |
 
@@ -206,6 +210,7 @@ MyBatis-Plus instantiates the TypeHandlers referenced from `@TableField(typeHand
 | `default-srid`, `coordinate-sequence` | `GeometryFactoryProvider` |
 | `write-validation`, `preserve-z` | `GeometryDefaults` |
 | `geojson.*` | `GeoJsonOptions.setGlobal` |
+| Spatial dialect (the `SpatialDialect` bean, including your own; with several, the `@Primary` one) | `SpatialDialect.setDefault`, used by `Spatial.get()` |
 
 The values are published before any singleton is created (also with lazy initialization), so your own beans see them. Without Spring Boot, call these setters yourself. If several application contexts with different settings share one class loader, the last one started wins.
 
@@ -247,6 +252,8 @@ Values read through `ST_AsBinary` carry no SRID, so the geometry gets SRID 0; se
 1. If `mybatis.geometry.database-type` is explicitly set → use that (no connection is opened)
 2. Else, with exactly one `DataSource` bean → product name, then JDBC URL scheme (see [`database-type`](#database-type))
 3. Several or no DataSources, or detection fails → `MYSQL` (with warning logged)
+
+The spatial dialect is chosen the same way, from the same connection: `spatial-dialect` if set; `POSTGIS` for a PostgreSQL strategy; otherwise the dialect detected from the single DataSource (`MARIADB` when the product name or version contains "MariaDB", as with MySQL Connector/J against MariaDB); otherwise `MYSQL`.
 
 ---
 

@@ -16,6 +16,7 @@ A Spring Boot starter that provides seamless integration between MyBatis Plus an
 - 🔄 **GeoJSON Serialization** - Streaming Jackson serializers/deserializers for REST APIs (RFC 7946)
 - ⚡ **Native Column Reads** - Geometry columns are read directly, no SQL rewriting; MySQL/MariaDB transfer raw binary WKB
 - 📦 **Transfer Efficiency** - Configurable GeoJSON coordinate precision, streaming FeatureCollection / GeoJSON Text Sequence output, optional packed coordinate storage
+- 🧭 **Portable Spatial Functions** - One API for 51 spatial functions (predicates, distances, areas, processing) that gives the same results on MySQL, MariaDB and PostGIS, usable in MyBatis-Plus wrappers; see [Spatial Functions](docs/SPATIAL_FUNCTIONS.md)
 - 🎯 **Type-Safe Annotations** - `@PointTableField`, `@LineStringTableField`, `@PolygonTableField`, `@MultiPointTableField`, `@MultiLineStringTableField`, `@MultiPolygonTableField`, `@GeometryCollectionTableField`, `@GeometryTableField`
 
 ## Requirements
@@ -227,6 +228,9 @@ mybatis:
     # Supported values: MYSQL, POSTGRESQL
     database-type: MYSQL
 
+    # SQL dialect of the spatial functions: MYSQL, MARIADB, POSTGIS (auto-detected if not specified)
+    spatial-dialect: MYSQL
+
     # Validation before database writes: FULL (OGC isValid), BASIC (finite coordinates), NONE
     write-validation: BASIC
 
@@ -318,6 +322,36 @@ public void export(HttpServletResponse response) throws IOException {
 ```
 
 `GeoJsonStreams.writeFeatureSequence(...)` produces a GeoJSON Text Sequence (`application/geo+json-seq`, RFC 8142) that clients can parse record by record. For MySQL, declare the cursor query with `@Options(fetchSize = Integer.MIN_VALUE)` so the driver streams rows; for PostgreSQL use a positive `fetchSize` inside a transaction.
+
+## Spatial Functions
+
+Spatial SQL differs a lot between databases: MySQL 8 reads SRID 4326 latitude first, MariaDB calculates only in the plane, each database uses another sphere radius, and MariaDB's `ST_Contains` is true for points on the boundary. `Spatial` builds SQL with the same meaning on every database and binds all values as parameters:
+
+```java
+import static io.github.geoverselabs.mybatis.geometry.spatial.SpatialWrappers.*;
+
+@Autowired Spatial sp;
+
+// warehouses within 5 km, nearest first (uses the spatial index)
+List<Warehouse> near = warehouseMapper.selectList(Wrappers.<Warehouse>lambdaQuery()
+    .func(where(sp.nearby(column(Warehouse::getLocation), center, 5_000)))
+    .func(orderByAsc(sp.distanceSphere(column(Warehouse::getLocation), center))));
+
+// regions containing a point, and a computed column
+regionMapper.selectList(Wrappers.<Region>lambdaQuery().func(where(sp.contains(column(Region::getBoundary), point))));
+QueryWrapper<Warehouse> q = new QueryWrapper<>();
+q.select("id", SpatialWrappers.toSql(q, sp.distanceSphere("location", center).as("distance")));
+```
+
+| Family | Functions |
+|---|---|
+| Constructors / output | `geomFromText`, `geomFromWkb`, `geomFromGeoJson`, `makePoint`, `setSrid`, `transform`, `asText`, `asBinary`, `asGeoJson` |
+| Accessors | `srid`, `x`, `y`, `geometryType`, `isEmpty`, `isValid`, `dimension` |
+| Predicates | `spatialEquals`, `disjoint`, `intersects`, `touches`, `crosses`, `within`, `contains`, `overlaps`, `covers`, `coveredBy`, `relate`, `mbrIntersects`, `mbrContains`, `mbrWithin`, `dWithin`, `dWithinSphere`, `dWithinSpheroid`, `nearby`, `nearbySpheroid` |
+| Measurement | `distance`, `distanceSphere`, `distanceSpheroid`, `area`, `areaSpheroid`, `length`, `lengthSpheroid` |
+| Processing | `buffer`, `centroid`, `envelope`, `convexHull`, `pointOnSurface`, `simplify`, `makeValid`, `intersection`, `union`, `difference`, `symDifference` |
+
+Functions a database lacks (for example `covers` on MySQL, `transform` on MariaDB) throw `UnsupportedSpatialFunctionException` with an alternative when the SQL is built. The [Spatial Functions guide](docs/SPATIAL_FUNCTIONS.md) has the measured differences between the databases, the SQL generated for each one, and how to define dialects for compatible databases.
 
 ## Database Support
 
@@ -434,6 +468,16 @@ The same TypeHandlers also accept the values produced by the legacy interceptor 
 | `GeometryFactoryProvider` | Thread-safe, per-SRID cached GeometryFactory provider |
 | `GeometryDefaults` | Process-wide write validation and Z handling defaults |
 
+### Spatial Functions
+
+| Class | Description |
+|-------|-------------|
+| `Spatial` | Builds spatial SQL expressions for a dialect (`Spatial.get()`, `Spatial.of(dialect)`, or the Spring bean) |
+| `SpatialExpression` | Immutable SQL fragment with bound parameters; renders for MyBatis-Plus (`getSql`), JDBC (`getJdbcSql`) or custom placeholders |
+| `SpatialWrappers` | MyBatis-Plus integration: `where`, `apply`, `orderByAsc/Desc`, `toSql`, `column(Entity::getField)` |
+| `SpatialDialect` | SQL templates of one database: `MYSQL`, `MARIADB`, `POSTGIS`, or your own via `builder` / `toBuilder` |
+| `SpatialFunction` | The database-neutral functions and their semantics |
+
 ## Sponsor
 
 If this project helps you, consider supporting its continued development!
@@ -489,6 +533,7 @@ This project is licensed under the Apache License 2.0 - see the [LICENSE](LICENS
 
 - [Quick Start Guide](.github/QUICK_START.md)
 - [Configuration Reference](docs/CONFIGURATION.md)
+- [Spatial Functions: Cross-Database Differences](docs/SPATIAL_FUNCTIONS.md)
 - [Git Setup Guide](docs/GIT_SETUP.md)
 - [Security Policy](SECURITY.md)
 - [Contributing Guide](CONTRIBUTING.md)

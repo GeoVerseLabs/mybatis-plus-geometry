@@ -1,6 +1,7 @@
 package io.github.geoverselabs.mybatis.geometry.config;
 
 import io.github.geoverselabs.mybatis.geometry.jackson.GeoJsonOptions;
+import io.github.geoverselabs.mybatis.geometry.spatial.SpatialDialectType;
 import io.github.geoverselabs.mybatis.geometry.strategy.DatabaseType;
 import io.github.geoverselabs.mybatis.geometry.support.CoordinateSequenceType;
 import io.github.geoverselabs.mybatis.geometry.support.GeometryValidation;
@@ -16,6 +17,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *   geometry:
  *     default-srid: 4326
  *     database-type: MYSQL
+ *     spatial-dialect: MYSQL
  *     write-validation: BASIC
  *     coordinate-sequence: ARRAY
  *     geojson:
@@ -49,6 +51,13 @@ public class GeometryProperties {
      * Supported values: MYSQL, POSTGRESQL
      */
     private DatabaseType databaseType;
+
+    /**
+     * SQL dialect of the spatial functions (Spatial, SpatialDialect): MYSQL, MARIADB or POSTGIS.
+     * Detected from the DataSource if not specified (MariaDB is told apart from MySQL), otherwise
+     * derived from the database type.
+     */
+    private SpatialDialectType spatialDialect;
 
     /**
      * Validation applied by TypeHandlers before writing a geometry: FULL runs OGC isValid(),
@@ -95,6 +104,14 @@ public class GeometryProperties {
 
     public void setDatabaseType(DatabaseType databaseType) {
         this.databaseType = databaseType;
+    }
+
+    public SpatialDialectType getSpatialDialect() {
+        return spatialDialect;
+    }
+
+    public void setSpatialDialect(SpatialDialectType spatialDialect) {
+        this.spatialDialect = spatialDialect;
     }
 
     public GeometryValidation getWriteValidation() {
